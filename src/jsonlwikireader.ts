@@ -238,10 +238,10 @@ export function fastStringWidth(
   return getStringTruncatedWidth(input, NO_TRUNCATION_OPTS, options).width;
 }
 
-export type TextStyle = "bold" | "italic" | "link";
+export type TextStyle = "bold" | "italic" | "link" | "post";
 
 export interface WikiInlineNode {
-  type: "text" | "bold" | "italic" | "link";
+  type: "text" | "bold" | "italic" | "link" | "post";
   text?: string;
   target?: string;
   children?: WikiInlineNode[];
@@ -285,9 +285,31 @@ export function tokenizeInline(src: string): WikiInlineNode[] {
       }
     }
 
+    // Bold: <b>...</b>
+    if (src.startsWith("<b>", current)) {
+      const end = src.indexOf("</b>", current + 3);
+      if (end !== -1) {
+        const content = src.slice(current + 3, end);
+        nodes.push({ type: "bold", children: tokenizeInline(content) });
+        current = end + 4;
+        continue;
+      }
+    }
+
     // Italic: [i]...[/i]
     if (src.startsWith("[i]", current)) {
       const end = src.indexOf("[/i]", current + 3);
+      if (end !== -1) {
+        const content = src.slice(current + 3, end);
+        nodes.push({ type: "italic", children: tokenizeInline(content) });
+        current = end + 4;
+        continue;
+      }
+    }
+
+    // Italic: <i>...</i>
+    if (src.startsWith("<i>", current)) {
+      const end = src.indexOf("</i>", current + 3);
       if (end !== -1) {
         const content = src.slice(current + 3, end);
         nodes.push({ type: "italic", children: tokenizeInline(content) });
@@ -339,8 +361,35 @@ export function tokenizeInline(src: string): WikiInlineNode[] {
       }
     }
 
+    // Post Macro: !post #12345
+    const postMatch = src.slice(current).match(/^!post\s+#(\d+)\b/i);
+    if (postMatch) {
+      const fullText = postMatch[0];
+      const postId = postMatch[1]!;
+      nodes.push({
+        type: "post",
+        text: `Post #${postId}`,
+      });
+      current += fullText.length;
+      continue;
+    }
+
+    // Naked Post Reference: #12345
+    const nakedPostMatch = src.slice(current).match(/^#(\d+)\b/);
+    if (nakedPostMatch) {
+      const fullText = nakedPostMatch[0];
+      const postId = nakedPostMatch[1]!;
+      nodes.push({
+        type: "post",
+        text: `Post #${postId}`,
+      });
+      current += fullText.length;
+      continue;
+    }
+
     // Accumulate standard plain text
-    const nextSpecial = src.slice(current + 1).search(/\[[bi[]|"/);
+    // Stopped at '[', '"', '<', '!', and '#' to evaluate formatting rules
+    const nextSpecial = src.slice(current + 1).search(/\[[bi[]|["<!#]/);
     const advance = nextSpecial === -1 ? src.length - current : nextSpecial + 1;
     const textContent = src.slice(current, current + advance);
 
@@ -462,12 +511,13 @@ export function flattenInlineToChars(
 
     if (node.type === "bold") styles.add("bold");
     if (node.type === "italic") styles.add("italic");
+    if (node.type === "post") styles.add("post");
     if (node.type === "link") {
       styles.add("link");
       target = node.target;
     }
 
-    if (node.type === "text" && node.text) {
+    if ((node.type === "text" || node.type === "post") && node.text) {
       for (const { segment } of segmenter.segment(node.text)) {
         chars.push({
           str: segment,
@@ -1121,6 +1171,10 @@ function renderWrappedLine(
     if (span.styles.has("italic")) {
       prefix += "\x1b[3m";
       suffix = "\x1b[23m" + suffix;
+    }
+    if (span.styles.has("post")) {
+      prefix += "\x1b[32m\x1b[2m";
+      suffix = "\x1b[22m\x1b[39m" + suffix;
     }
 
     if (span.styles.has("link") && span.linkTarget) {

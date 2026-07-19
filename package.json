@@ -1,6 +1,6 @@
 {
   "name": "jsonlwikireader",
-  "version": "0.0.1",
+  "version": "0.0.2",
   "private": true,
   "description": "Read from JSONL backups of the booru wiki.",
   "author": "nnnmouse",
