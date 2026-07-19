@@ -1,0 +1,5 @@
+A basic LLM generated wiki browser for backups of booru databases in JSONL formats such as link:https://huggingface.co/datasets/kierarkia/danbooru-wiki-2026/tree/main[1] and link:https://huggingface.co/datasets/patvessel/danbooru-wiki-2606/tree/main[2].
+
+== Credits:
+
+link:https://github.com/fabiospampinato/fast-string-width[fast string width implementation in TS]
