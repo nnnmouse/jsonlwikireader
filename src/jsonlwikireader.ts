@@ -1435,7 +1435,7 @@ function shutdown(): void {
 async function main(): Promise<void> {
   const fileArg = process.argv[2];
   if (!fileArg) {
-    console.error("Usage: npx ts-node wiki_browser.ts <path-to-jsonl>");
+    console.error("Usage: jsonlwikireader <path-to-jsonl>");
     process.exit(1);
   }
 
