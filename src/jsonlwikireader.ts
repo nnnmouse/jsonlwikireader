@@ -259,6 +259,55 @@ const segmenter = new Intl.Segmenter(undefined, { granularity: "grapheme" });
 const wordSegmenter = new Intl.Segmenter(undefined, { granularity: "word" });
 
 /**
+ * Explicitly return to column 1 before advancing to the next row.
+ * Bare LF is not reliable for cursor positioning in raw terminal mode.
+ */
+const ROW_END = "\r\n";
+
+/**
+ * Truncate bar text to a display-column budget.
+ *
+ */
+function fitBarText(text: string, width: number): string {
+  const limit = Math.max(0, Math.floor(width));
+  if (limit === 0) return "";
+
+  const fit = getStringTruncatedWidth(text, {
+    limit,
+    ellipsis: "…",
+  });
+
+  if (!fit.truncated) return text;
+
+  return (
+    text.slice(0, fit.index) + (fit.ellipsed ? "…" : "") + "\x1b[39m\x1b[22m"
+  );
+}
+
+/**
+ * Assemble a full-width bar, giving the right-hand label priority.
+ * Both labels are clipped when necessary, so narrow terminals do not
+ * overflow merely because a minimum padding space was forced.
+ */
+function formatBar(left: string, right: string, width: number): string {
+  const columns = Math.max(0, Math.floor(width));
+  if (columns === 0) return "";
+
+  const fittedRight = fitBarText(right, columns);
+  const rightWidth = fastStringWidth(fittedRight);
+  const gap = rightWidth > 0 ? 1 : 0;
+  const leftBudget = Math.max(0, columns - rightWidth - gap);
+  const fittedLeft = fitBarText(left, leftBudget);
+
+  const padding = Math.max(
+    0,
+    columns - fastStringWidth(fittedLeft) - rightWidth,
+  );
+
+  return fittedLeft + " ".repeat(padding) + fittedRight;
+}
+
+/**
  * Normalizes wiki titles by lowercasing and replacing spaces with underscores.
  * Local anchor tags (starting with #) bypass space-to-underscore conversion.
  */
@@ -387,8 +436,8 @@ export function tokenizeInline(src: string): WikiInlineNode[] {
       continue;
     }
 
-    // Accumulate standard plain text
-    // Stopped at '[', '"', '<', '!', and '#' to evaluate formatting rules
+    // Accumulate standard plain text.
+    // Stop at '[', '"', '<', '!', and '#' to evaluate formatting rules.
     const nextSpecial = src.slice(current + 1).search(/\[[bi[]|["<!#]/);
     const advance = nextSpecial === -1 ? src.length - current : nextSpecial + 1;
     const textContent = src.slice(current, current + advance);
@@ -861,19 +910,23 @@ async function loadDataset(filePath: string): Promise<void> {
         titleToIndexMap.set(validEntry.title, index);
         lowercaseTitleToIndexMap.set(validEntry.title.toLowerCase(), index);
 
-        for (const name of validEntry.other_names) {
+        for (const name of entryNames(validEntry)) {
           aliasToIndexMap.set(normalizeWikiTarget(name), index);
         }
         linesParsed++;
       }
     } catch {
-      // Ignore parsing errors
+      // Ignore parsing errors.
     }
   }
 
   if (linesParsed === 0) {
     throw new Error("No valid JSON wiki lines were successfully parsed.");
   }
+}
+
+function entryNames(entry: WikiEntry): string[] {
+  return entry.other_names;
 }
 
 const state: AppState = {
@@ -1042,14 +1095,10 @@ function redraw(): void {
   const headerLeft = `\x1b[1m\x1b[35m${entry.title}\x1b[39m\x1b[22m (${entry.category_name}) ${locks}${postInfo}`;
   const headerRight = `[ID: ${entry.id}]`;
 
-  const availableSpace = state.terminalWidth - fastStringWidth(headerLeft);
-  const paddingSize = Math.max(
-    1,
-    availableSpace - fastStringWidth(headerRight),
-  );
-  const headerLine = `${headerLeft}${" ".repeat(paddingSize)}${headerRight}`;
-  buffer += headerLine + "\n";
-  buffer += "\x1b[90m" + "─".repeat(state.terminalWidth) + "\x1b[39m\n";
+  const headerLine = formatBar(headerLeft, headerRight, state.terminalWidth);
+
+  buffer += headerLine + ROW_END;
+  buffer += "\x1b[90m" + "─".repeat(state.terminalWidth) + "\x1b[39m" + ROW_END;
 
   // 2. DETECTING ON-SCREEN LINKS
   visibleLinksCache.length = 0;
@@ -1088,7 +1137,7 @@ function redraw(): void {
         screenLinkCounter,
       );
     }
-    buffer += "\x1b[K\n";
+    buffer += "\x1b[K" + ROW_END;
   }
 
   // 3. STATUS BAR
@@ -1098,16 +1147,11 @@ function redraw(): void {
       : 100;
   const progressText = `[Scroll: ${scrollPct}%]`;
   const modeText = `\x1b[1m[MODE: ${state.activeMode}]\x1b[22m`;
-  const infoText = `${modeText} | "q" to Quit | "/" to Search | "Tab" to Navigate Links`;
+  const infoText = `${modeText} | q Quit | / Search | Tab Links`;
 
-  const statsSpace = state.terminalWidth - fastStringWidth(infoText);
-  const statsPadding = Math.max(1, statsSpace - fastStringWidth(progressText));
-  buffer +=
-    "\x1b[7m" +
-    infoText +
-    " ".repeat(statsPadding) +
-    progressText +
-    "\x1b[27m\n";
+  const statusLine = formatBar(infoText, progressText, state.terminalWidth);
+
+  buffer += "\x1b[7m" + statusLine + "\x1b[27m" + ROW_END;
 
   // 4. DIALOG PANEL
   if (state.activeMode === "SEARCH") {
@@ -1385,9 +1429,9 @@ function handleLinkKeys(key: string): void {
         const normalizedTarget = normalizeWikiTarget(target);
 
         if (isAnchor) {
-          const targetLine = anchorToLineMap.get(normalizedTarget);
-          if (targetLine !== undefined) {
-            state.scrollOffset = targetLine;
+          const anchorLineIndex = anchorToLineMap.get(normalizedTarget);
+          if (anchorLineIndex !== undefined) {
+            state.scrollOffset = anchorLineIndex;
             state.activeMode = "NORMAL";
             redraw();
             showStatus(`Scrolled directly to anchor section: "${target}"`);
@@ -1428,7 +1472,10 @@ function handleKey(key: string): void {
 }
 
 function shutdown(): void {
-  process.stdout.write("\x1b[?1049l\x1b[?25h");
+  process.stdout.write("\x1b[0m\x1b[?1049l\x1b[?25h");
+  if (process.stdin.isTTY) {
+    process.stdin.setRawMode(false);
+  }
   process.exit(0);
 }
 
